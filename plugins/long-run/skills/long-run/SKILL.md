@@ -342,7 +342,8 @@ devtunnel user login
 
 It also requires a current supported Node.js release. The first gateway start
 installs the locked `http-proxy-middleware` dependency into the gateway's local
-application-state directory.
+application-state directory using the registry configured for npm, including
+any organization-managed mirror. Long Run does not set a registry of its own.
 
 The dev tunnel requires authenticated access by default and is shared by every
 long-run session. Do not use `-AllowAnonymous` unless the user explicitly
