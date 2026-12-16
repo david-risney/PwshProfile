@@ -362,12 +362,36 @@ async function waitForPort(host, port, child, timeoutMs) {
   throw new Error(`Timed out waiting for ttyd on port ${port}.`);
 }
 
+function normalizedHttpOrigin(value) {
+  if (!value || value === "null") return null;
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.origin !== value) {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function frameContentSecurityPolicy(frameOrigin = null) {
+  return "default-src 'none'; img-src 'self'; connect-src 'self'; " +
+    "script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; " +
+    `base-uri 'none'; frame-ancestors ${frameOrigin || "'none'"}`;
+}
+
 function securityHeaders(res) {
+  const frameOrigin = res.longRunFrameOrigin || null;
   res.setHeader("Content-Security-Policy",
-    "default-src 'none'; img-src 'self'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    frameContentSecurityPolicy(frameOrigin));
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
+  if (frameOrigin) {
+    res.removeHeader("X-Frame-Options");
+  } else {
+    res.setHeader("X-Frame-Options", "DENY");
+  }
   res.setHeader("Cache-Control", "no-store");
 }
 
@@ -406,6 +430,93 @@ function sendFile(res, filePath, contentType) {
 function redirect(res, location) {
   res.writeHead(303, { Location: location, "Cache-Control": "no-store" });
   res.end();
+}
+
+function embedAuthorizationPage(csrfToken, target) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="${html(csrfToken)}">
+  <meta name="embed-target" content="${html(target)}">
+  <link rel="icon" href="/tmux/assets/logo.svg" type="image/svg+xml">
+  <title>Authorize terminal embedding | psmux sessions</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: hsl(220 18% 97%);
+      --foreground: hsl(220 28% 15%);
+      --surface: hsl(0 0% 100%);
+      --border: hsl(220 12% 82%);
+      --accent: hsl(215 75% 46%);
+      --muted: hsl(220 10% 42%);
+      font-family: system-ui, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: hsl(220 22% 11%);
+        --foreground: hsl(220 16% 90%);
+        --surface: hsl(220 20% 16%);
+        --border: hsl(220 13% 30%);
+        --accent: hsl(210 90% 67%);
+        --muted: hsl(220 11% 68%);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-block-size: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 1rem;
+      color: var(--foreground);
+      background: var(--background);
+    }
+    main {
+      inline-size: min(36rem, 100%);
+      padding: 2rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+    }
+    h1 { margin-block: 0 .75rem; }
+    p { line-height: 1.5; }
+    output {
+      display: block;
+      min-block-size: 2.75rem;
+      margin-block: 1rem;
+      padding: .75rem;
+      overflow-wrap: anywhere;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: .35rem;
+    }
+    button {
+      min-block-size: 2.5rem;
+      padding: .5rem .85rem;
+      color: white;
+      background: var(--accent);
+      border: 1px solid var(--accent);
+      border-radius: .35rem;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  </style>
+  <script src="/tmux/assets/embed-authorize.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Authorize terminal embedding</h1>
+    <p>Allow the requesting application to embed <code>${html(target)}</code>. Only the exact origin shown below will be permitted.</p>
+    <output id="requesting-origin" aria-live="polite">Waiting for the requesting application...</output>
+    <button id="authorize" type="button" disabled>Allow embedding</button>
+    <p id="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>`;
 }
 
 function sortableHeader(label, key, direction = "none") {
@@ -855,6 +966,7 @@ function createGateway(config) {
     null;
   const terminals = new Map();
   const starting = new Map();
+  const embedAuthorizations = new Map();
   const serverSockets = new Set();
   const csrfToken = crypto.randomBytes(24).toString("base64url");
   const terminalCapability = config.terminalCapability ||
@@ -918,6 +1030,75 @@ function createGateway(config) {
     return `/tmux/session/${encodeURIComponent(session)}/`;
   }
 
+  function pruneEmbedAuthorizations() {
+    const now = Date.now();
+    for (const [token, authorization] of embedAuthorizations) {
+      if (authorization.expiresAt <= now) {
+        embedAuthorizations.delete(token);
+      }
+    }
+    const maximum = config.maximumEmbedAuthorizations || 100;
+    while (embedAuthorizations.size > maximum) {
+      embedAuthorizations.delete(embedAuthorizations.keys().next().value);
+    }
+  }
+
+  function cookieValue(req, name) {
+    const prefix = `${name}=`;
+    const value = String(req.headers.cookie || "")
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith(prefix));
+    return value ? value.slice(prefix.length) : null;
+  }
+
+  function embedAuthorization(req, url) {
+    pruneEmbedAuthorizations();
+    const token = url.searchParams.get("longRunFrame") ||
+      cookieValue(req, "long_run_frame");
+    if (!token) return null;
+    const authorization = embedAuthorizations.get(token);
+    if (!authorization ||
+        !embedAuthorizationAllows(req, url, authorization)) {
+      return null;
+    }
+    return { token, ...authorization };
+  }
+
+  function validateEmbedTarget(value) {
+    const target = String(value || "/tmux/");
+    let url;
+    try {
+      url = new URL(target, "http://long-run.invalid");
+    } catch {
+      return null;
+    }
+    if (url.origin !== "http://long-run.invalid" ||
+        url.search || url.hash ||
+        (url.pathname !== "/tmux/" && !parseSessionPath(url.pathname))) {
+      return null;
+    }
+    return url.pathname;
+  }
+
+  function embedAuthorizationAllows(req, url, authorization) {
+    if (url.pathname.startsWith("/tmux/assets/")) {
+      return req.method === "GET" || req.method === "HEAD";
+    }
+    if (authorization.target === "/tmux/") {
+      return url.pathname === "/tmux" || url.pathname.startsWith("/tmux/");
+    }
+    const targetRoute = parseSessionPath(authorization.target);
+    const requestRoute = parseSessionPath(url.pathname);
+    if (targetRoute && requestRoute &&
+        targetRoute.session === requestRoute.session) {
+      return true;
+    }
+    const encodedSession = encodeURIComponent(targetRoute?.session || "");
+    return url.pathname === `/tmux/api/sessions/${encodedSession}` &&
+      (req.method === "GET" || req.method === "HEAD");
+  }
+
   function capabilityMatches(value) {
     const actual = Buffer.from(String(value || ""));
     const expected = Buffer.from(terminalCapability);
@@ -925,7 +1106,7 @@ function createGateway(config) {
       crypto.timingSafeEqual(actual, expected);
   }
 
-  function hasGatewayCapability(req, url) {
+  function hasRootGatewayCapability(req, url) {
     if (capabilityMatches(url.searchParams.get("longRunCapability")) ||
         capabilityMatches(url.searchParams.get("accessToken")) ||
         capabilityMatches(req.headers["x-long-run-capability"])) {
@@ -938,6 +1119,11 @@ function createGateway(config) {
         const [name, capability] = value.split("=", 2);
         return name === "long_run_gateway" && capabilityMatches(capability);
       });
+  }
+
+  function hasGatewayCapability(req, url) {
+    return Boolean(embedAuthorization(req, url)) ||
+      hasRootGatewayCapability(req, url);
   }
 
   function trustedWebSocketOrigin(req) {
@@ -1002,6 +1188,23 @@ function createGateway(config) {
     res.end();
   }
 
+  function setEmbedCookie(req, res, url, authorization) {
+    const secure = String(req.headers["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim() === "https";
+    const cleanUrl = new URL(url);
+    cleanUrl.searchParams.delete("longRunFrame");
+    const cookieAttributes = secure
+      ? "SameSite=None; Secure; Partitioned"
+      : "SameSite=Lax";
+    res.writeHead(302, {
+      Location: `${cleanUrl.pathname}${cleanUrl.search}`,
+      "Cache-Control": "no-store",
+      "Set-Cookie": `long_run_frame=${authorization.token}; Path=/tmux/; HttpOnly; ${cookieAttributes}`,
+    });
+    res.end();
+  }
+
   function scheduleTerminalStop(terminal) {
     clearTimeout(terminal.disconnectTimer);
     terminal.disconnectTimer = setTimeout(() => {
@@ -1033,6 +1236,21 @@ function createGateway(config) {
       },
       on: {
         proxyRes: responseInterceptor(async (responseBuffer, proxyRes, req) => {
+          const frameOrigin = req.longRunFrameOrigin || null;
+          const policy = String(proxyRes.headers["content-security-policy"] || "")
+            .split(";")
+            .map((directive) => directive.trim())
+            .filter((directive) => directive &&
+              !directive.toLowerCase().startsWith("frame-ancestors "))
+            .join("; ");
+          proxyRes.headers["content-security-policy"] =
+            `${policy}${policy ? "; " : ""}frame-ancestors ${frameOrigin || "'none'"}`;
+          if (frameOrigin) {
+            delete proxyRes.headers["x-frame-options"];
+          } else {
+            proxyRes.headers["x-frame-options"] = "DENY";
+          }
+          proxyRes.headers["referrer-policy"] = "no-referrer";
           if (!String(proxyRes.headers["content-type"] || "").includes("text/html")) {
             return responseBuffer;
           }
@@ -1593,6 +1811,44 @@ function createGateway(config) {
   }
 
   async function handleApi(req, res, url) {
+    if (url.pathname === "/tmux/api/embed-authorizations") {
+      if (!hasRootGatewayCapability(req, url)) {
+        sendJson(res, 403, {
+          error: "The full gateway capability is required to authorize embedding.",
+        });
+        return true;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed." }, { Allow: "POST" });
+        return true;
+      }
+      requireCsrf(req);
+      const request = await readJson(req);
+      const origin = normalizedHttpOrigin(request.origin);
+      if (!origin) {
+        const error = new Error("A normalized HTTP or HTTPS origin is required.");
+        error.statusCode = 400;
+        throw error;
+      }
+      const target = validateEmbedTarget(request.target);
+      if (!target) {
+        const error = new Error("The embed target must be a long-run inventory or session path.");
+        error.statusCode = 400;
+        throw error;
+      }
+      const token = crypto.randomBytes(32).toString("base64url");
+      const expiresAt = Date.now() +
+        (config.embedAuthorizationSeconds || 8 * 60 * 60) * 1000;
+      embedAuthorizations.set(token, { origin, target, expiresAt });
+      pruneEmbedAuthorizations();
+      const frameUrl = new URL(target, "http://long-run.invalid");
+      frameUrl.searchParams.set("longRunFrame", token);
+      sendJson(res, 201, {
+        url: `${frameUrl.pathname}${frameUrl.search}`,
+        expiresAt: new Date(expiresAt).toISOString(),
+      });
+      return true;
+    }
     if (url.pathname === "/tmux/api/sessions") {
       if (req.method === "GET" || req.method === "HEAD") {
         sendJson(res, 200, { sessions: await listSessions() });
@@ -1713,6 +1969,8 @@ function createGateway(config) {
         return;
       }
       if (url.pathname === "/tmux" || url.pathname.startsWith("/tmux/")) {
+        const frameAuthorization = embedAuthorization(req, url);
+        res.longRunFrameOrigin = frameAuthorization?.origin || null;
         if (!hasGatewayCapability(req, url)) {
           sendText(res, 403, "A valid gateway capability is required.");
           return;
@@ -1723,6 +1981,10 @@ function createGateway(config) {
         }
         if (url.searchParams.has("longRunCapability")) {
           setGatewayCookie(req, res, url);
+          return;
+        }
+        if (url.searchParams.has("longRunFrame")) {
+          setEmbedCookie(req, res, url, frameAuthorization);
           return;
         }
       }
@@ -1739,6 +2001,14 @@ function createGateway(config) {
         sendFile(res, path.join(__dirname, "app.js"), "text/javascript; charset=utf-8");
         return;
       }
+      if (url.pathname === "/tmux/assets/embed-authorize.js") {
+        sendFile(
+          res,
+          path.join(__dirname, "embed-authorize.js"),
+          "text/javascript; charset=utf-8",
+        );
+        return;
+      }
       if (url.pathname === "/tmux/assets/terminal-font.ttf") {
         if (!config.terminalFontPath) {
           sendText(res, 404, "No terminal web font is configured.");
@@ -1748,6 +2018,20 @@ function createGateway(config) {
         return;
       }
       if (await handleApi(req, res, url)) {
+        return;
+      }
+      if (url.pathname === "/tmux/embed/authorize") {
+        res.longRunFrameOrigin = null;
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          sendText(res, 405, "Method not allowed.");
+          return;
+        }
+        const target = validateEmbedTarget(url.searchParams.get("target"));
+        if (!target) {
+          sendText(res, 400, "The embed target is invalid.");
+          return;
+        }
+        sendHtml(res, 200, embedAuthorizationPage(csrfToken, target));
         return;
       }
       if (url.pathname === "/tmux" || url.pathname === "/tmux/") {
@@ -1778,6 +2062,17 @@ function createGateway(config) {
       terminal.lastUsedAt = new Date();
       req.longRunTerminalPort = terminal.port;
       req.longRunSessionId = terminal.sessionId;
+      req.longRunFrameOrigin = res.longRunFrameOrigin;
+      res.setHeader(
+        "Content-Security-Policy",
+        `frame-ancestors ${res.longRunFrameOrigin || "'none'"}`,
+      );
+      res.setHeader("Referrer-Policy", "no-referrer");
+      if (res.longRunFrameOrigin) {
+        res.removeHeader("X-Frame-Options");
+      } else {
+        res.setHeader("X-Frame-Options", "DENY");
+      }
       terminalProxy(req, res, (error) => {
         if (error) {
           sendText(res, 502, "The web terminal proxy failed.");
@@ -1812,8 +2107,10 @@ function createGateway(config) {
   server.on("upgrade", async (req, socket, head) => {
     let terminal = null;
     let clientClosed = false;
+    let embedExpiryTimer = null;
     socket.once("close", () => {
       clientClosed = true;
+      clearTimeout(embedExpiryTimer);
       if (!terminal) {
         return;
       }
@@ -1825,6 +2122,7 @@ function createGateway(config) {
     try {
       const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
       const route = parseSessionPath(url.pathname);
+      const frameAuthorization = embedAuthorization(req, url);
       const rejection = !route
         ? "invalid route"
         : route.suffix === ""
@@ -1849,6 +2147,13 @@ function createGateway(config) {
         return;
       }
       terminal.connections.add(socket);
+      if (frameAuthorization) {
+        embedExpiryTimer = setTimeout(
+          () => socket.destroy(),
+          Math.max(0, frameAuthorization.expiresAt - Date.now()),
+        );
+        embedExpiryTimer.unref();
+      }
       logEvent("websocket-accepted", {
         session: route.session,
         connections: terminal.connections.size,
@@ -1856,6 +2161,7 @@ function createGateway(config) {
       clearTimeout(terminal.startupTimer);
       clearTimeout(terminal.disconnectTimer);
       req.longRunTerminalPort = terminal.port;
+      req.longRunFrameOrigin = frameAuthorization?.origin || null;
       terminalProxy.upgrade(req, socket, head);
     } catch (error) {
       logEvent("websocket-failed", {
