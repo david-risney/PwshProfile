@@ -41,8 +41,8 @@
     },
     {
       "name": "upstream-reviewer-selection",
-      "description": "Find and sequence reviewers for Chromium Gerrit changes using the changed files, current OWNERS coverage, relevant review history, availability, workload, and recent review activity. Review the main thrust first, then recalculate tertiary ownership after the primary review stabilizes the patch.",
-      "version": "1.0.3",
+      "description": "Find and sequence reviewers for Chromium Gerrit changes using explicit precedence for expertise, OWNERS coverage, associated-bug involvement, review history, availability, workload, and working-hours overlap. Review the main thrust first, then recalculate tertiary ownership after the primary review stabilizes the patch.",
+      "version": "1.0.4",
       "source": "./plugins/upstream-reviewer-selection"
     }
   ]
