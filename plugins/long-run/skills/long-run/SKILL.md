@@ -92,6 +92,38 @@ LONG_RUN_COMPLETED_SESSION_STORAGE_MB
 Set `LONG_RUN_COMPLETED_SESSION_TTL_SECONDS=0` to disable completed-session
 retention.
 
+## Trusted iframe embedding
+
+Gateway pages deny framing by default with `frame-ancestors 'none'` and
+`X-Frame-Options: DENY`. A trusted application can request a scoped exception
+without knowing its origin when the long-run URL is generated:
+
+1. Open `/tmux/embed/authorize?target=<encoded tmux path>` as a top-level popup,
+   preserving the URL's `longRunCapability` when it has not already been
+   exchanged for the gateway cookie.
+2. Wait for the popup's `long-run-embed-ready` message. Verify that the message
+   came from the opened window and the expected long-run gateway origin.
+3. Send `{ type: "long-run-embed-request" }` to that popup using the exact
+   gateway origin as the `postMessage` target origin.
+4. The popup displays the browser-reported caller origin. After the user
+   approves it, the popup returns a `long-run-embed-authorized` message
+   containing a short-lived iframe URL.
+5. Verify the response source and gateway origin, then use the returned URL for
+   the iframe.
+
+The returned opaque grant is bound server-side to the exact normalized HTTP or
+HTTPS caller origin. Its initial navigation exchanges the URL grant for an
+HttpOnly, partitioned `SameSite=None; Secure` cookie. Responses using that
+grant emit the exact origin in CSP `frame-ancestors` and omit
+`X-Frame-Options`; all other responses remain default-denied. Grants expire
+after eight hours, are bounded to 100 active grants, and cannot authorize
+another origin or escape the approved inventory or terminal scope.
+
+The embedding iframe must include `allow-same-origin` in its sandbox policy.
+Without it, the terminal document and WebSocket use an opaque `null` origin,
+which the gateway rejects. The top-level popup remains necessary for Microsoft
+Dev Tunnel authentication and user approval before the embedded navigation.
+
 ## Hook exceptions
 
 The hook leaves the original tool call unchanged when:
@@ -353,7 +385,8 @@ devtunnel user login
 
 It also requires a current supported Node.js release. The first gateway start
 installs the locked `http-proxy-middleware` dependency into the gateway's local
-application-state directory.
+application-state directory using the registry configured for npm, including
+any organization-managed mirror. Long Run does not set a registry of its own.
 
 The dev tunnel requires authenticated access by default and is shared by every
 long-run session. Do not use `-AllowAnonymous` unless the user explicitly

@@ -356,6 +356,7 @@ setTimeout(
     terminalStartupIdleSeconds: options.terminalStartupIdleSeconds || 10,
     terminalDisconnectIdleSeconds: options.terminalDisconnectIdleSeconds || 0.1,
     ttydStartupTimeoutMs: options.ttydStartupTimeoutMs || 10000,
+    embedAuthorizationSeconds: options.embedAuthorizationSeconds,
     terminalFontFamily: '"Long Run Nerd Font", "CaskaydiaCove NFM", Consolas, monospace',
     terminalFontPath,
     terminalCapability: "test-terminal-capability",
@@ -866,6 +867,250 @@ test("serves a script inventory and session REST resources", async () => {
       current.gateway.server.listenerCount("connection"),
       connectionListenerCount,
     );
+  } finally {
+    await current.close();
+  }
+});
+
+test("authorizes exact-origin iframe access without weakening default framing", async () => {
+  const current = await fixture();
+  try {
+    const ordinary = await authorizedRequest(current, "/tmux/");
+    assert.equal(ordinary.status, 200);
+    assert.equal(ordinary.headers["x-frame-options"], "DENY");
+    assert.match(
+      ordinary.headers["content-security-policy"],
+      /frame-ancestors 'none'/,
+    );
+
+    const authorizationPage = await authorizedRequest(
+      current,
+      "/tmux/embed/authorize?target=%2Ftmux%2Fsession%2Fnewer%2F",
+    );
+    assert.equal(authorizationPage.status, 200);
+    assert.match(authorizationPage.body, /Authorize terminal embedding/);
+    assert.match(
+      authorizationPage.body,
+      /name="embed-target" content="\/tmux\/session\/newer\/"/,
+    );
+    assert.equal(authorizationPage.headers["x-frame-options"], "DENY");
+    assert.match(
+      authorizationPage.headers["content-security-policy"],
+      /frame-ancestors 'none'/,
+    );
+    const authorizationScript = await authorizedRequest(
+      current,
+      "/tmux/assets/embed-authorize.js",
+    );
+    assert.equal(authorizationScript.status, 200);
+    assert.match(authorizationScript.body, /event\.source !== window\.opener/);
+    assert.match(
+      authorizationScript.body,
+      /requester\.postMessage\(\{[\s\S]*long-run-embed-authorized/,
+    );
+
+    const issue = await authorizedRequest(
+      current,
+      "/tmux/api/embed-authorizations",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Long-Run-Csrf": current.gateway.csrfToken,
+        },
+        body: JSON.stringify({
+          origin: "https://dragon.example",
+          target: "/tmux/session/newer/",
+        }),
+      },
+    );
+    assert.equal(issue.status, 201);
+    const grant = JSON.parse(issue.body);
+    assert.match(grant.url, /^\/tmux\/session\/newer\/\?longRunFrame=/);
+    assert.ok(Date.parse(grant.expiresAt) > Date.now());
+
+    const exchange = await request(current.port, grant.url, {
+      headers: { "X-Forwarded-Proto": "https" },
+    });
+    assert.equal(exchange.status, 302);
+    assert.equal(exchange.headers.location, "/tmux/session/newer/");
+    const frameCookie = exchange.headers["set-cookie"][0];
+    assert.match(frameCookie, /^long_run_frame=/);
+    assert.match(frameCookie, /HttpOnly/);
+    assert.match(frameCookie, /SameSite=None/);
+    assert.match(frameCookie, /Secure/);
+    assert.match(frameCookie, /Partitioned/);
+    const cookie = frameCookie.split(";")[0];
+
+    const embedded = await request(current.port, "/tmux/session/newer/", {
+      headers: { cookie },
+      timeoutMs: 10000,
+    });
+    assert.equal(embedded.status, 200);
+    assert.equal(embedded.headers["x-frame-options"], undefined);
+    assert.match(
+      embedded.headers["content-security-policy"],
+      /frame-ancestors https:\/\/dragon\.example/,
+    );
+    assert.doesNotMatch(
+      embedded.headers["content-security-policy"],
+      /frame-ancestors 'none'/,
+    );
+
+    const scopedSession = await request(
+      current.port,
+      "/tmux/api/sessions/newer",
+      { headers: { cookie } },
+    );
+    assert.equal(scopedSession.status, 200);
+    assert.equal(scopedSession.headers["x-frame-options"], undefined);
+    assert.match(
+      scopedSession.headers["content-security-policy"],
+      /frame-ancestors https:\/\/dragon\.example/,
+    );
+
+    const sessions = await request(current.port, "/tmux/api/sessions", {
+      headers: { cookie },
+    });
+    assert.equal(sessions.status, 403);
+
+    const cannotDelegate = await request(
+      current.port,
+      "/tmux/api/embed-authorizations",
+      {
+        method: "POST",
+        headers: {
+          cookie,
+          "Content-Type": "application/json",
+          "X-Long-Run-Csrf": current.gateway.csrfToken,
+        },
+        body: JSON.stringify({
+          origin: "https://other.example",
+          target: "/tmux/",
+        }),
+      },
+    );
+    assert.equal(cannotDelegate.status, 403);
+
+    const tampered = new URL(grant.url, "http://long-run.invalid");
+    tampered.searchParams.set("longRunFrame", "not-a-valid-grant");
+    assert.equal((await request(
+      current.port,
+      `${tampered.pathname}${tampered.search}`,
+    )).status, 403);
+
+    for (const origin of [
+      "null",
+      "https://dragon.example/path",
+      "javascript:alert(1)",
+    ]) {
+      const invalid = await authorizedRequest(
+        current,
+        "/tmux/api/embed-authorizations",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Long-Run-Csrf": current.gateway.csrfToken,
+          },
+          body: JSON.stringify({ origin, target: "/tmux/" }),
+        },
+      );
+      assert.equal(invalid.status, 400);
+    }
+
+    const invalidTarget = await authorizedRequest(
+      current,
+      "/tmux/api/embed-authorizations",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Long-Run-Csrf": current.gateway.csrfToken,
+        },
+        body: JSON.stringify({
+          origin: "https://dragon.example",
+          target: "https://attacker.example/",
+        }),
+      },
+    );
+    assert.equal(invalidTarget.status, 400);
+
+    const accepted = await websocketUpgrade(
+      current.port,
+      "/tmux/session/newer/ws",
+      {
+        Cookie: cookie,
+        Origin: `http://127.0.0.1:${current.port}`,
+        "X-Forwarded-Host": `127.0.0.1:${current.port}`,
+        "X-Forwarded-Proto": "http",
+      },
+      10000,
+    );
+    assert.match(accepted.response, /101 Switching Protocols/);
+    await closeRawWebSocket(accepted.socket);
+
+    const opaque = await websocketUpgrade(
+      current.port,
+      "/tmux/session/newer/ws",
+      { Cookie: cookie, Origin: "null" },
+      10000,
+    );
+    assert.match(opaque.response, /403 Forbidden/);
+    opaque.socket.destroy();
+  } finally {
+    await current.close();
+  }
+});
+
+test("expires iframe grants and their established terminal connection", async () => {
+  const current = await fixture({ embedAuthorizationSeconds: 1 });
+  try {
+    const issue = await authorizedRequest(
+      current,
+      "/tmux/api/embed-authorizations",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Long-Run-Csrf": current.gateway.csrfToken,
+        },
+        body: JSON.stringify({
+          origin: "https://dragon.example",
+          target: "/tmux/session/newer/",
+        }),
+      },
+    );
+    const grant = JSON.parse(issue.body);
+    const exchange = await request(current.port, grant.url);
+    const cookie = exchange.headers["set-cookie"][0].split(";")[0];
+    const connection = await websocketUpgrade(
+      current.port,
+      "/tmux/session/newer/ws",
+      {
+        Cookie: cookie,
+        Origin: `http://127.0.0.1:${current.port}`,
+        "X-Forwarded-Host": `127.0.0.1:${current.port}`,
+        "X-Forwarded-Proto": "http",
+      },
+      10000,
+    );
+    assert.match(connection.response, /101 Switching Protocols/);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Embedded terminal stayed open after grant expiry.")),
+        3000,
+      );
+      connection.socket.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    assert.equal((await request(
+      current.port,
+      "/tmux/session/newer/",
+      { headers: { cookie } },
+    )).status, 403);
   } finally {
     await current.close();
   }

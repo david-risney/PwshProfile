@@ -529,6 +529,7 @@ try {
     $sourceHashText = @(
         (Get-FileHash (Join-Path $GatewaySource 'server.js') -Algorithm SHA256).Hash
         (Get-FileHash (Join-Path $GatewaySource 'app.js') -Algorithm SHA256).Hash
+        (Get-FileHash (Join-Path $GatewaySource 'embed-authorize.js') -Algorithm SHA256).Hash
         (Get-FileHash (Join-Path $GatewaySource 'package.json') -Algorithm SHA256).Hash
         (Get-FileHash (Join-Path $GatewaySource 'package-lock.json') -Algorithm SHA256).Hash
         (Get-FileHash (Join-Path $GatewaySource '.npmrc') -Algorithm SHA256).Hash
