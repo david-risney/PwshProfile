@@ -1235,7 +1235,7 @@ function createGateway(config) {
         error() {},
       },
       on: {
-        proxyRes: responseInterceptor(async (responseBuffer, proxyRes, req) => {
+        proxyRes: responseInterceptor(async (responseBuffer, proxyRes, req, res) => {
           const frameOrigin = req.longRunFrameOrigin || null;
           const policy = String(proxyRes.headers["content-security-policy"] || "")
             .split(";")
@@ -1254,6 +1254,7 @@ function createGateway(config) {
           if (!String(proxyRes.headers["content-type"] || "").includes("text/html")) {
             return responseBuffer;
           }
+          res.setHeader("Cache-Control", "no-store");
           const fontMarkup = config.terminalFontPath
             ? `<link rel="preload" href="/tmux/assets/terminal-font.ttf" as="font" type="font/ttf" crossorigin>
 <style>@font-face{font-family:"Long Run Nerd Font";src:url("/tmux/assets/terminal-font.ttf") format("truetype");font-display:block}</style>`
@@ -1264,7 +1265,7 @@ function createGateway(config) {
           );
           return terminalPage.replace(
             "</head>",
-            `<link rel="icon" href="/tmux/assets/logo.svg" type="image/svg+xml"><style>.xterm .xterm-viewport{overflow-y:auto}</style>${fontMarkup}${terminalLifecycleMarkup(req.longRunSessionId)}</head>`,
+            `<link rel="icon" href="/tmux/assets/logo.svg" type="image/svg+xml"><style>#terminal-container .xterm .xterm-viewport{overflow-y:auto}</style>${fontMarkup}${terminalLifecycleMarkup(req.longRunSessionId)}</head>`,
           );
         }),
         error(error, req, res) {
