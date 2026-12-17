@@ -300,7 +300,7 @@ switch ($args[0]) {
             Where-Object { $_ -isnot [Management.Automation.VerboseRecord] }
         $first.Reused | Should Be $false
         $first.Url | Should Match (
-            '^https://fake-mux-1\.usw2-\d+\.devtunnels\.ms/tmux/\?accessToken=.+$')
+            '^https://fake-mux-1\.usw2-\d+\.devtunnels\.ms/tmux/\?longRunCapability=.+$')
         $first.GatewaySession | Should Match '^long-run-util-gateway-\d+$'
         $first.TerminalCapability | Should Not BeNullOrEmpty
         Test-Path -LiteralPath (
@@ -390,7 +390,7 @@ switch ($args[0]) {
             -TerminalFontPath $terminalFont
 
         $result.Url | Should Match (
-            '^http://127\.0\.0\.1:18787/tmux/\?accessToken=.+$')
+            '^http://127\.0\.0\.1:18787/tmux/\?longRunCapability=.+$')
         $result.TunnelId | Should BeNullOrEmpty
         $result.TunnelPid | Should BeNullOrEmpty
         $result.GatewaySession | Should Be 'long-run-util-gateway-2'
@@ -402,6 +402,15 @@ switch ($args[0]) {
             -WebSession $webSession
         $inventory.StatusCode | Should Be 200
         $inventory.Content | Should Match '/tmux/assets/logo.svg'
+        $approvalPage = Invoke-WebRequest `
+            "http://127.0.0.1:18787/tmux/embed/authorize?target=%2Ftmux%2F" `
+            -WebSession $webSession
+        $scriptPath = [regex]::Match($approvalPage.Content, '<script src="([^"]+)" defer>').Groups[1].Value
+        $scriptPath | Should Not BeNullOrEmpty
+        $approvalScript = Invoke-WebRequest "http://127.0.0.1:18787$scriptPath" `
+            -WebSession $webSession
+        $approvalScript.Headers['Content-Type'] | Should Match 'text/javascript'
+        $approvalScript.Content | Should Match 'long-run-embed-ready'
         $fontResponse = Invoke-WebRequest `
             "http://127.0.0.1:18787/tmux/assets/terminal-font.ttf" `
             -UseBasicParsing -WebSession $webSession

@@ -526,13 +526,10 @@ try {
     if ($TerminalFontPath) {
         Write-Verbose "Serving terminal font '$TerminalFontPath'."
     }
+    $gatewayFiles = @('server.js', 'app.js', 'embed-authorize.js', 'package.json',
+        'package-lock.json', '.npmrc') | ForEach-Object { Join-Path $GatewaySource $_ }
     $sourceHashText = @(
-        (Get-FileHash (Join-Path $GatewaySource 'server.js') -Algorithm SHA256).Hash
-        (Get-FileHash (Join-Path $GatewaySource 'app.js') -Algorithm SHA256).Hash
-        (Get-FileHash (Join-Path $GatewaySource 'embed-authorize.js') -Algorithm SHA256).Hash
-        (Get-FileHash (Join-Path $GatewaySource 'package.json') -Algorithm SHA256).Hash
-        (Get-FileHash (Join-Path $GatewaySource 'package-lock.json') -Algorithm SHA256).Hash
-        (Get-FileHash (Join-Path $GatewaySource '.npmrc') -Algorithm SHA256).Hash
+        (Get-FileHash -LiteralPath $gatewayFiles -Algorithm SHA256).Hash
         (Get-FileHash $completedSessionScript -Algorithm SHA256).Hash
         (Get-FileHash (Join-Path $PSScriptRoot 'LongRun.Completed.ps1') -Algorithm SHA256).Hash
         (Get-FileHash (Join-Path $PSScriptRoot 'LongRun.Common.ps1') -Algorithm SHA256).Hash
@@ -660,16 +657,7 @@ try {
 
     $appDirectory = Join-Path $StateDirectory 'app'
     New-Item -ItemType Directory -Path $appDirectory | Out-Null
-    Copy-Item -LiteralPath (Join-Path $GatewaySource 'server.js') `
-        -Destination $appDirectory
-    Copy-Item -LiteralPath (Join-Path $GatewaySource 'app.js') `
-        -Destination $appDirectory
-    Copy-Item -LiteralPath (Join-Path $GatewaySource 'package.json') `
-        -Destination $appDirectory
-    Copy-Item -LiteralPath (Join-Path $GatewaySource 'package-lock.json') `
-        -Destination $appDirectory
-    Copy-Item -LiteralPath (Join-Path $GatewaySource '.npmrc') `
-        -Destination $appDirectory
+    Copy-Item -LiteralPath $gatewayFiles -Destination $appDirectory
     Write-Verbose "Installing production gateway dependencies in '$appDirectory'."
     & $NpmPath ci --omit=dev --ignore-scripts --prefix $appDirectory `
         --no-audit --no-fund | Out-Null
