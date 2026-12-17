@@ -342,8 +342,9 @@ Gateway API resources:
 Mutating API calls require the page's same-origin CSRF token.
 
 Opening a session URL starts ttyd on an unused localhost port and reverse
-proxies its HTTP and WebSocket traffic. The gateway tracks active WebSocket
-clients and stops ttyd shortly after the last client disconnects, while the
+proxies its HTTP and WebSocket traffic. The browser terminal fits its viewport
+and shows a scrollbar only when there is scrollback. The gateway tracks active
+WebSocket clients and stops ttyd shortly after the last client disconnects, while the
 psmux session continues. This permits browser navigation and reconnection
 without ttyd's single-client reconnect screen. ttyd's leave-page warning is
 disabled because navigating away cannot lose the underlying psmux session.

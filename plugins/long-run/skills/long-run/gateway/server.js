@@ -1264,7 +1264,7 @@ function createGateway(config) {
           );
           return terminalPage.replace(
             "</head>",
-            `<link rel="icon" href="/tmux/assets/logo.svg" type="image/svg+xml">${fontMarkup}${terminalLifecycleMarkup(req.longRunSessionId)}</head>`,
+            `<link rel="icon" href="/tmux/assets/logo.svg" type="image/svg+xml"><style>.xterm .xterm-viewport{overflow-y:auto}</style>${fontMarkup}${terminalLifecycleMarkup(req.longRunSessionId)}</head>`,
           );
         }),
         error(error, req, res) {

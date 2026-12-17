@@ -1148,6 +1148,7 @@ test("recreates ttyd after disconnect and allows later session visits", async ()
     assert.equal((first.body.match(/rel="icon"/g) || []).length, 1);
     assert.match(first.body, /<link rel="icon" href="\/tmux\/assets\/logo\.svg" type="image\/svg\+xml">/);
     assert.doesNotMatch(first.body, /favicon\.ico/);
+    assert.match(first.body, /<style>\.xterm \.xterm-viewport\{overflow-y:auto\}<\/style>/);
     assert.match(first.body, /font-family:"Long Run Nerd Font"/);
     assert.match(first.body, /href="\/tmux\/assets\/terminal-font\.ttf"/);
     assert.match(first.body, /id = "long-run-session-state"/);
