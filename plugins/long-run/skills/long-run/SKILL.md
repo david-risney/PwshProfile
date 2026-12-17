@@ -115,9 +115,12 @@ The returned opaque grant is bound server-side to the exact normalized HTTP or
 HTTPS caller origin. Its initial navigation exchanges the URL grant for an
 HttpOnly, partitioned `SameSite=None; Secure` cookie. Responses using that
 grant emit the exact origin in CSP `frame-ancestors` and omit
-`X-Frame-Options`; all other responses remain default-denied. Grants expire
-after eight hours, are bounded to 100 active grants, and cannot authorize
-another origin or escape the approved inventory or terminal scope.
+`X-Frame-Options`; all other responses remain default-denied. Grants last up to
+30 days or until the gateway restarts, are bounded to 100 active grants, and
+cannot authorize another origin or escape the approved inventory or terminal
+scope. An application can check its existing gateway-wide approval after a
+reload with a credentialed `GET /tmux/embed/status`. The gateway returns only
+the expiration, and only to the exact approved origin with the frame cookie.
 
 The embedding iframe must include `allow-same-origin` in its sandbox policy.
 Without it, the terminal document and WebSocket use an opaque `null` origin,

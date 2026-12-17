@@ -1064,6 +1064,46 @@ test("authorizes exact-origin iframe access without weakening default framing", 
   }
 });
 
+test("remembers gateway approval only for the approved browser origin", async () => {
+  const current = await fixture();
+  try {
+    const origin = "https://dragon.example";
+    const issue = await authorizedRequest(current, "/tmux/api/embed-authorizations", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Long-Run-Csrf": current.gateway.csrfToken,
+      },
+      body: JSON.stringify({ origin, target: "/tmux/" }),
+    });
+    assert.equal(issue.status, 201);
+    const grant = JSON.parse(issue.body);
+    const exchange = await request(current.port, grant.url, {
+      headers: { "X-Forwarded-Proto": "https" },
+    });
+    const frameCookie = exchange.headers["set-cookie"][0];
+    assert.match(frameCookie, /Max-Age=25920\d\d|Max-Age=259199\d/);
+    const cookie = frameCookie.split(";")[0];
+    const statusPath = "/tmux/embed/status";
+    const remembered = await request(current.port, statusPath, { headers: { origin, cookie } });
+    assert.equal(remembered.status, 200);
+    assert.equal(remembered.headers["access-control-allow-origin"], origin);
+    assert.equal(remembered.headers["access-control-allow-credentials"], "true");
+    assert.deepEqual(JSON.parse(remembered.body), { expiresAt: Date.parse(grant.expiresAt) });
+    for (const [pathname, headers] of [
+      [statusPath, { origin: "https://other.example", cookie }],
+      [statusPath, { origin }],
+      [`${statusPath}?${new URL(grant.url, "http://localhost").searchParams}`, { origin }],
+    ]) {
+      const denied = await request(current.port, pathname, { headers });
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers["access-control-allow-origin"], undefined);
+    }
+  } finally {
+    await current.close();
+  }
+});
+
 test("expires iframe grants and their established terminal connection", async () => {
   const current = await fixture({ embedAuthorizationSeconds: 1 });
   try {

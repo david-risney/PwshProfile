@@ -510,7 +510,7 @@ function embedAuthorizationPage(csrfToken, target) {
 <body>
   <main>
     <h1>Authorize terminal embedding</h1>
-    <p>Allow the requesting application to embed <code>${html(target)}</code>. Only the exact origin shown below will be permitted.</p>
+    <p>${target === "/tmux/" ? "Allow the requesting application to embed all terminals on this gateway." : `Allow the requesting application to embed <code>${html(target)}</code>.`} Only the exact origin shown below will be permitted.</p>
     <output id="requesting-origin" aria-live="polite">Waiting for the requesting application...</output>
     <button id="authorize" type="button" disabled>Allow embedding</button>
     <p id="status" aria-live="polite"></p>
@@ -1200,7 +1200,7 @@ function createGateway(config) {
     res.writeHead(302, {
       Location: `${cleanUrl.pathname}${cleanUrl.search}`,
       "Cache-Control": "no-store",
-      "Set-Cookie": `long_run_frame=${authorization.token}; Path=/tmux/; HttpOnly; ${cookieAttributes}`,
+      "Set-Cookie": `long_run_frame=${authorization.token}; Path=/tmux/; HttpOnly; Max-Age=${Math.max(0, Math.ceil((authorization.expiresAt - Date.now()) / 1000))}; ${cookieAttributes}`,
     });
     res.end();
   }
@@ -1839,7 +1839,7 @@ function createGateway(config) {
       }
       const token = crypto.randomBytes(32).toString("base64url");
       const expiresAt = Date.now() +
-        (config.embedAuthorizationSeconds || 8 * 60 * 60) * 1000;
+        (config.embedAuthorizationSeconds || 30 * 24 * 60 * 60) * 1000;
       embedAuthorizations.set(token, { origin, target, expiresAt });
       pruneEmbedAuthorizations();
       const frameUrl = new URL(target, "http://long-run.invalid");
@@ -1967,6 +1967,26 @@ function createGateway(config) {
       }
       if (url.pathname === "/") {
         redirect(res, "/tmux/");
+        return;
+      }
+      if (url.pathname === "/tmux/embed/status" && req.method === "GET") {
+        const origin = req.headers.origin;
+        const approval = !url.search && embedAuthorization(req, url);
+        const expiresAt = approval && approval.target === "/tmux/" && approval.origin === origin
+          ? approval.expiresAt
+          : null;
+        if (!expiresAt) {
+          sendText(res, 403, "Embedding approval is required.");
+          return;
+        }
+        res.writeHead(200, {
+          "Access-Control-Allow-Origin": origin,
+          "Access-Control-Allow-Credentials": "true",
+          "Cache-Control": "no-store",
+          "Content-Type": "application/json",
+          Vary: "Origin",
+        });
+        res.end(JSON.stringify({ expiresAt }));
         return;
       }
       if (url.pathname === "/tmux" || url.pathname.startsWith("/tmux/")) {
@@ -2149,11 +2169,16 @@ function createGateway(config) {
       }
       terminal.connections.add(socket);
       if (frameAuthorization) {
-        embedExpiryTimer = setTimeout(
-          () => socket.destroy(),
-          Math.max(0, frameAuthorization.expiresAt - Date.now()),
-        );
-        embedExpiryTimer.unref();
+        const expire = () => {
+          const remaining = frameAuthorization.expiresAt - Date.now();
+          if (remaining <= 0) {
+            socket.destroy();
+            return;
+          }
+          embedExpiryTimer = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+          embedExpiryTimer.unref();
+        };
+        expire();
       }
       logEvent("websocket-accepted", {
         session: route.session,
